@@ -74,7 +74,10 @@ async function rpc(token: string, method: string, params: Record<string, unknown
   const text = await response.text();
   const json = response.headers.get('Content-Type')?.includes('text/event-stream')
     ? text.split('\n').find((line) => line.startsWith('data: '))!.slice(6) : text;
-  return JSON.parse(json) as { result: { isError?: boolean; structuredContent: { data: { meal: Meal; meals: Meal[]; deduplicated?: boolean } }; tools?: { name: string }[] }; error?: unknown };
+  type Reference = { id: string; version: number; name: string };
+  return JSON.parse(json) as { result: { isError?: boolean; structuredContent: { data: {
+    meal: Meal; meals: Meal[]; deduplicated?: boolean; food: Reference; foods: Reference[];
+  } }; tools?: { name: string }[] }; error?: unknown };
 }
 
 describe('Worker public boundary', () => {
@@ -127,4 +130,32 @@ it('runs two OAuth accounts through actual Worker, KV, MCP, and D1 without cross
   const reconnect = await login('alice@example.com', 'alice-live-test-subject');
   const readAgain = await rpc(reconnect, 'tools/call', { name: 'get_meal', arguments: { id: meal.id } });
   expect(readAgain.result.structuredContent.data.meal.id).toBe(meal.id);
+
+  // A reference is shared across independently verified OAuth identities.
+  // The portion and notes produced from it belong only to the eater.
+  const created = await rpc(reconnect, 'tools/call', { name: 'create_household_food', arguments: {
+    name: 'Test grain crackers', serving: { amount: 4, unit: 'crackers', grams: 40 },
+    nutrients: { calories: 160, protein_g: 3 }, source: { kind: 'label', reference: 'Test label' },
+    idempotency_key: crypto.randomUUID(),
+  } });
+  expect(created.result.isError).not.toBe(true);
+  const { food } = created.result.structuredContent.data;
+  const shared = await rpc(bob, 'tools/call', { name: 'search_household_foods', arguments: { query: 'grain crackers' } });
+  expect(shared.result.structuredContent.data.foods).toEqual([food]);
+  const portion = await rpc(bob, 'tools/call', { name: 'log_household_food', arguments: {
+    id: food.id, expected_version: food.version, portion: { grams: 20 }, meal_type: 'snack',
+    notes: 'Private snack details', idempotency_key: crypto.randomUUID(),
+  } });
+  expect(portion.result.structuredContent.data.meal).toMatchObject({ calories: 80, protein_g: 1.5, notes: 'Private snack details' });
+  const catalogRead = await rpc(reconnect, 'tools/call', { name: 'get_household_food', arguments: { id: food.id } });
+  expect(catalogRead.result.structuredContent.data.food).toEqual(food);
+  expect(JSON.stringify(catalogRead)).not.toContain('Private snack details');
+  const privateRead = await rpc(reconnect, 'tools/call', { name: 'get_meal', arguments: { id: portion.result.structuredContent.data.meal.id } });
+  expect(privateRead.result.isError).toBe(true);
+  const call = await request('/mcp', { method: 'POST', headers: {
+    Authorization: `Bearer ${bob}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+    'MCP-Protocol-Version': '2025-11-25',
+  }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_household_foods', arguments: {} } }) },
+  { ...configured, ALLOWED_EMAILS: 'alice@example.com' });
+  expect(call.status).toBe(403);
 });

@@ -165,8 +165,8 @@ function escapeHtml(value: string): string {
 
 function consentHtml(details: ConsentDescription, handle: string, principal: Principal): string {
   const descriptions: Record<string, string> = {
-    [READ_SCOPE]: 'View your food diary, nutrition totals, and preferences.',
-    [WRITE_SCOPE]: 'Add, edit, and delete entries in your food diary and update your preferences.',
+    [READ_SCOPE]: 'View your private food diary, nutrition totals and preferences, and the shared household food catalog.',
+    [WRITE_SCOPE]: 'Add, edit, and delete your private diary entries, update your preferences, and add or correct food references visible to the whole household.',
     offline_access: 'Stay connected between chats until this connection expires or is revoked.',
   };
   const scopeItems = details.scope.map((scope) => `<li>${escapeHtml(descriptions[scope] ?? scope)}</li>`).join('');

@@ -1,4 +1,12 @@
 import { z } from "zod";
+import { HouseholdCatalog, changedFood, logFoodSchema, type FoodLog } from "./catalog.js";
+import {
+  NUTRIENTS, StoreError, assertNutrients, dateSchema, hashPayload, mealInputSchema, mealShape,
+  nutrientShape, nutrientValues, parse, type MealInput, type Nutrient, type Nutrients,
+} from "./nutrition.js";
+export {
+  NUTRIENTS, StoreError, dateSchema, mealInputSchema, nutrientShape, type MealInput, type Nutrient, type Nutrients,
+} from "./nutrition.js";
 // Reuse upstream's tested DST and wall-clock handling without its storage layer.
 import {
   dateInTz,
@@ -9,38 +17,6 @@ import {
   zonedNextDayStartUtc,
 } from "../../src/tz.js";
 
-export const NUTRIENTS = [
-  "calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g",
-  "added_sugar_g", "saturated_fat_g", "trans_fat_g", "sodium_mg", "caffeine_mg",
-] as const;
-export type Nutrient = typeof NUTRIENTS[number];
-export type Nutrients = Record<Nutrient, number | null>;
-const grams = z.number().finite().min(0).max(2000).nullable().optional();
-export const nutrientShape = {
-  calories: z.number().finite().min(0).max(20000).nullable().optional(),
-  protein_g: grams,
-  carbs_g: grams,
-  fat_g: grams,
-  fiber_g: grams,
-  sugar_g: grams,
-  added_sugar_g: grams,
-  saturated_fat_g: grams,
-  trans_fat_g: grams,
-  sodium_mg: z.number().finite().min(0).max(100000).nullable().optional(),
-  caffeine_mg: z.number().finite().min(0).max(10000).nullable().optional(),
-};
-const mealShape = {
-  description: z.string().trim().min(1).max(2000),
-  meal_type: z.enum(["breakfast", "lunch", "dinner", "snack"]),
-  logged_at: z.string().min(1).max(80).optional(),
-  ...nutrientShape,
-  nutrition_source: z.enum(["estimate", "label", "database", "unknown"]).optional(),
-  notes: z.string().max(4000).nullable().optional(),
-};
-export const mealInputSchema = z.object({
-  ...mealShape,
-  idempotency_key: z.string().min(8).max(128).regex(/^[A-Za-z0-9_.:-]+$/),
-}).strict();
 export const mealUpdateSchema = z.object(mealShape).partial().extend({
   expected_version: z.number().int().positive(),
 }).strict().refine((input) => Object.entries(input).some(([key, value]) => key !== "expected_version" && value !== undefined), {
@@ -51,10 +27,6 @@ export const goalsSchema = z.object(nutrientShape).strict().refine(
   { message: "Provide at least one goal; use null to clear a goal." },
 );
 export const timezoneSchema = z.string().min(1).max(100).refine(validateTz, "Invalid IANA timezone.");
-export const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value && value >= "1900-01-01" && value <= "2100-12-31";
-}, "Provide a real calendar date between 1900 and 2100.");
 export const rangeSchema = z.object({ start_date: dateSchema, end_date: dateSchema }).strict().refine(
   ({ start_date, end_date }) => end_date >= start_date && (Date.parse(end_date) - Date.parse(start_date)) / 86400000 < 366,
   { message: "Date ranges must be ordered and contain at most 366 days." },
@@ -72,7 +44,6 @@ export const listMealsSchema = z.object({
 export const exportSchema = z.object(paginationShape).strict();
 const idSchema = z.uuid();
 
-export type MealInput = z.input<typeof mealInputSchema>;
 export type MealUpdate = z.input<typeof mealUpdateSchema>;
 export type GoalsInput = z.input<typeof goalsSchema>;
 export type DateRange = z.input<typeof rangeSchema>;
@@ -99,37 +70,6 @@ export type Summary = DateRange & {
   nutrients: Record<Nutrient, NutrientSummary>;
   goals: Goals | null;
 };
-
-export class StoreError extends Error {
-  constructor(public readonly code: "invalid_input" | "not_found" | "conflict", message: string) {
-    super(message);
-    this.name = "StoreError";
-  }
-}
-
-function parse<T extends z.ZodType>(schema: T, input: unknown): z.output<T> {
-  const result = schema.safeParse(input);
-  if (!result.success) {
-    // Do not echo untrusted raw inputs or include health information in errors.
-    throw new StoreError("invalid_input", result.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`).join("; "));
-  }
-  return result.data;
-}
-
-function assertNutrients(values: Partial<Nutrients>): void {
-  for (const [part, whole] of [["added_sugar_g", "sugar_g"], ["saturated_fat_g", "fat_g"], ["trans_fat_g", "fat_g"]] as const) {
-    if (values[part] != null && values[whole] != null && values[part]! > values[whole]!) {
-      throw new StoreError("invalid_input", `${part} cannot exceed ${whole}.`);
-    }
-  }
-  if (values.saturated_fat_g != null && values.trans_fat_g != null && values.fat_g != null && values.saturated_fat_g + values.trans_fat_g > values.fat_g + 0.01) {
-    throw new StoreError("invalid_input", "Saturated and trans fat together cannot exceed total fat.");
-  }
-}
-
-function nutrientValues(input: Partial<Nutrients>): Nutrients {
-  return Object.fromEntries(NUTRIENTS.map((key) => [key, input[key] ?? null])) as Nutrients;
-}
 
 const MEAL_COLUMNS = `id, description, meal_type, logged_at, ${NUTRIENTS.join(", ")}, nutrition_source, notes, version, created_at, updated_at`;
 const GOAL_COLUMNS = `${NUTRIENTS.join(", ")}, updated_at`;
@@ -168,19 +108,15 @@ function decodeCursor(value: string | undefined, filter: string): { at: string; 
   }
 }
 
-async function hashPayload(input: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(input));
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 /** A request-bound store. The authenticated owner is never accepted in data inputs. */
 export class NutritionStore {
   private readonly defaultTimezone: string;
+  readonly catalog: HouseholdCatalog;
 
   constructor(private readonly db: D1Database, private readonly userId: string, defaultTimezone = "America/Chicago", private readonly now: () => number = Date.now) {
     if (!userId || userId.length > 300) throw new Error("A verified principal is required.");
     this.defaultTimezone = parse(timezoneSchema, defaultTimezone);
+    this.catalog = new HouseholdCatalog(db, userId);
   }
 
   async getProfile(): Promise<Profile> {
@@ -236,10 +172,48 @@ export class NutritionStore {
       nutrition_source: input.nutrition_source ?? "unknown",
       notes: input.notes ?? null,
     });
-    const receipt = await this.db.prepare("SELECT payload_hash, meal_id FROM meal_operations WHERE user_id = ? AND operation_key = ?")
-      .bind(this.userId, input.idempotency_key).first<{ payload_hash: string; meal_id: string }>();
+    return this.recordMeal(input, timezone, payloadHash);
+  }
+
+  async logHouseholdFood(raw: FoodLog): Promise<{ meal: Meal; deduplicated: boolean }> {
+    const input = parse(logFoodSchema, raw);
+    const { timezone } = await this.getProfile();
+    // Hash what the person requested, not today's potentially edited catalog
+    // entry. Exact retries must still resolve after a shared correction.
+    const payloadHash = await hashPayload({
+      operation: "log_household_food", id: input.id, version: input.expected_version,
+      portion: input.portion, portion_estimated: input.portion_estimated ?? false,
+      meal_type: input.meal_type, notes: input.notes ?? null, logged_at: input.logged_at ?? null,
+      local_timezone: input.logged_at && !/(Z|[+-]\d{2}:?\d{2})$/.test(input.logged_at) ? timezone : null,
+    });
+    return this.recordMeal(input, timezone, payloadHash);
+  }
+
+  private async recordMeal(request: MealInput | FoodLog, timezone: string, payloadHash: string) {
+    const readReceipt = () => this.db.prepare("SELECT payload_hash, meal_id FROM meal_operations WHERE user_id = ? AND operation_key = ?")
+      .bind(this.userId, request.idempotency_key).first<{ payload_hash: string; meal_id: string }>();
+    const receipt = await readReceipt();
     if (receipt) return this.replayedMeal(receipt, payloadHash);
 
+    let input: MealInput;
+    let guard = "";
+    const reference: (number | string)[] = [];
+    if ("portion" in request) {
+      try {
+        input = parse(mealInputSchema, await this.catalog.mealSnapshot(request));
+      } catch (error) {
+        // An identical request might have won just before a catalog edit.
+        if (error instanceof StoreError && error.code === "conflict") {
+          const winner = await readReceipt();
+          if (winner) return this.replayedMeal(winner, payloadHash);
+        }
+        throw error;
+      }
+      guard = "WHERE EXISTS (SELECT 1 FROM household_foods WHERE id = ? AND version = ?)";
+      reference.push(request.id, request.expected_version);
+    } else {
+      input = request;
+    }
     const id = crypto.randomUUID();
     const now = new Date(this.now()).toISOString();
     const meal: Meal = {
@@ -251,14 +225,17 @@ export class NutritionStore {
     const values = [id, meal.description, meal.meal_type, meal.logged_at, ...NUTRIENTS.map((key) => meal[key]), meal.nutrition_source, meal.notes, meal.version, now, now];
     // Both statements commit together. Only the winner of the operation key
     // can insert a meal; a concurrent retry then reads that winner's receipt.
+    // Recheck a referenced food at commit time, so a competing catalog edit
+    // between the read and this transaction cannot produce a stale new meal.
     await this.db.batch([
-      this.db.prepare("INSERT INTO meal_operations (user_id, operation_key, payload_hash, meal_id, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, operation_key) DO NOTHING")
-        .bind(this.userId, input.idempotency_key, payloadHash, id, now),
+      this.db.prepare(`INSERT INTO meal_operations (user_id, operation_key, payload_hash, meal_id, created_at)
+        SELECT ?, ?, ?, ?, ? ${guard} ON CONFLICT(user_id, operation_key) DO NOTHING`)
+        .bind(this.userId, input.idempotency_key, payloadHash, id, now, ...reference),
       this.db.prepare(`INSERT INTO meals (user_id, ${MEAL_COLUMNS}) SELECT ?, ${values.map(() => "?").join(", ")} WHERE EXISTS (SELECT 1 FROM meal_operations WHERE user_id = ? AND operation_key = ? AND meal_id = ?)`)
         .bind(this.userId, ...values, this.userId, input.idempotency_key, id),
     ]);
-    const stored = await this.db.prepare("SELECT payload_hash, meal_id FROM meal_operations WHERE user_id = ? AND operation_key = ?")
-      .bind(this.userId, input.idempotency_key).first<{ payload_hash: string; meal_id: string }>();
+    const stored = await readReceipt();
+    if (!stored && "portion" in request) changedFood();
     if (!stored) throw new Error("Meal receipt unavailable.");
     const result = await this.replayedMeal(stored, payloadHash);
     return { ...result, deduplicated: stored.meal_id !== id };

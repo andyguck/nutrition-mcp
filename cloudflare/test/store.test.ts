@@ -1,9 +1,8 @@
 import { env } from "cloudflare:workers";
 import { applyD1Migrations, type D1Migration } from "cloudflare:test";
-import { Client, StreamableHTTPClientTransport, type VersionNegotiationMode } from "@modelcontextprotocol/client";
 import { beforeAll, describe, expect, it } from "vitest";
-import { createNutritionMcpHandler } from "../src/mcp.js";
 import { MAX_MEAL_PAGE_BYTES, NutritionStore, type Meal, type MealInput, type MealPage } from "../src/store.js";
+import { withClient } from "./client.js";
 
 const testEnv = env as typeof env & { TEST_MIGRATIONS: D1Migration[] };
 const NOW = Date.parse("2026-10-25T18:00:00.000Z");
@@ -170,22 +169,6 @@ describe("D1 dates, unknown nutrients, pagination, and exports", () => {
     expect((await other.exportPage()).meals).toHaveLength(1);
   });
 });
-
-async function withClient<T>(id: string, scopes: string[], mode: VersionNegotiationMode, run: (client: Client) => Promise<T>): Promise<T> {
-  const handler = createNutritionMcpHandler(env, { id, scopes });
-  const client = new Client({ name: "myfood-test", version: "1" }, { versionNegotiation: { mode } });
-  const transport = new StreamableHTTPClientTransport(new URL("https://myfood.andyguck.com/mcp"), {
-    fetch: (url, init) => handler.fetch(new Request(String(url), init)),
-  });
-  await client.connect(transport);
-  try {
-    await client.listTools();
-    return await run(client);
-  } finally {
-    await client.close();
-    await handler.close();
-  }
-}
 
 describe("real MCP HTTP transport against D1", () => {
   it.each(["legacy", { pin: "2026-07-28" }] as const)("logs and reads with account isolation on %j", async (mode) => {

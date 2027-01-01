@@ -164,6 +164,8 @@ describe('OAuth and browser consent', () => {
     expect(consent.html).toContain('Test &#60;client&#62;');
     expect(consent.html).toContain('alice@example.com');
     expect(consent.html).toContain('chatgpt.com');
+    expect(consent.html).toContain('shared household food catalog');
+    expect(consent.html).toContain('visible to the whole household');
     expect(consent.response.headers.get('Referrer-Policy')).toBe('strict-origin');
     expect(consent.response.headers.get('Content-Security-Policy')).toContain("form-action 'self' https://chatgpt.com");
     expect(consent.response.headers.get('Cache-Control')).toBe('no-store');
