@@ -6073,13 +6073,15 @@ describe("body measurements", () => {
 
     test("the default window is the 30 days ending today in the user's zone", async () => {
         const tz = "Pacific/Auckland";
+        // Keep the start-only request within the API's inclusive 366-day limit.
+        const explicitStart = shiftLocalDate(todayInTz(tz), -60);
         db.profile = { ...PROFILE_BASE, timezone: tz };
         db.measurements = [measurementRow()];
         await withTools(null, async (call) => {
             const r = await call("get_body_measurements", {});
             expect(textOf(r)).toContain(`Times are local (${tz})`);
             await call("get_body_measurements", {
-                start_date: "2026-01-01",
+                start_date: explicitStart,
             });
             await call("get_body_measurements", { end_date: "2026-03-31" });
         });
@@ -6090,7 +6092,7 @@ describe("body measurements", () => {
             tz,
             kind: undefined,
         });
-        expect(db.measurementRangeArgs[1]!.s).toBe("2026-01-01");
+        expect(db.measurementRangeArgs[1]!.s).toBe(explicitStart);
         expect(db.measurementRangeArgs[1]!.e).toBe(today);
         expect(db.measurementRangeArgs[2]!.s).toBe("2026-03-02");
         expect(db.measurementRangeArgs[2]!.e).toBe("2026-03-31");
